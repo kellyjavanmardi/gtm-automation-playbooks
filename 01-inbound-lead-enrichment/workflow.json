@@ -1,0 +1,213 @@
+{
+  "name": "Inbound Lead Enrichment",
+  "nodes": [
+    {
+      "parameters": {
+        "eventsUi": {
+          "eventValues": [
+            {
+              "name": "contact.creation"
+            }
+          ]
+        },
+        "additionalFields": {}
+      },
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "name": "HubSpot Trigger",
+      "type": "n8n-nodes-base.hubspotTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "hubspot-new-contact"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.clay.com/v1/enrich/person",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{ $env.CLAY_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "email",
+              "value": "={{ $json.properties.email }}"
+            },
+            {
+              "name": "company",
+              "value": "={{ $json.properties.company }}"
+            },
+            {
+              "name": "fields",
+              "value": "headcount,industry,funding_stage,tech_stack,linkedin_url,hq_location"
+            }
+          ]
+        }
+      },
+      "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+      "name": "Clay Enrich Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const enriched = $input.item.json;\nconst props = $('HubSpot Trigger').item.json.properties;\n\nlet score = 0;\n\n// Headcount: 50-500 = +25\nconst headcount = enriched.headcount || 0;\nif (headcount >= 50 && headcount <= 500) score += 25;\n\n// Industry match = +25\nconst targetIndustries = ['Software', 'SaaS', 'Technology', 'FinTech', 'Security'];\nif (targetIndustries.includes(enriched.industry)) score += 25;\n\n// Funding stage = +20\nconst targetStages = ['Series A', 'Series B', 'Series C'];\nif (targetStages.includes(enriched.funding_stage)) score += 20;\n\n// US/Canada HQ = +15\nif (['US', 'CA'].includes(enriched.hq_location?.country_code)) score += 15;\n\n// Tech stack match = +15\nconst targetStack = ['Salesforce', 'HubSpot', 'Segment', 'Snowflake'];\nconst techStack = enriched.tech_stack || [];\nif (techStack.some(t => targetStack.includes(t))) score += 15;\n\nreturn {\n  ...enriched,\n  icp_score: score,\n  contact_id: props.hs_object_id,\n  email: props.email\n};"
+      },
+      "id": "c3d4e5f6-a7b8-9012-cdef-123456789012",
+      "name": "Calculate ICP Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "update",
+        "contactId": "={{ $json.contact_id }}",
+        "additionalFields": {
+          "customPropertiesUi": {
+            "customPropertiesValues": [
+              {
+                "property": "icp_score",
+                "value": "={{ $json.icp_score }}"
+              },
+              {
+                "property": "enriched_headcount",
+                "value": "={{ $json.headcount }}"
+              },
+              {
+                "property": "enriched_industry",
+                "value": "={{ $json.industry }}"
+              },
+              {
+                "property": "enriched_funding_stage",
+                "value": "={{ $json.funding_stage }}"
+              },
+              {
+                "property": "enrichment_source",
+                "value": "Clay"
+              }
+            ]
+          }
+        }
+      },
+      "id": "d4e5f6a7-b8c9-0123-defa-234567890123",
+      "name": "Update HubSpot Contact",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.icp_score }}",
+              "operation": "largerEqual",
+              "value2": 70
+            }
+          ]
+        }
+      },
+      "id": "e5f6a7b8-c9d0-1234-efab-345678901234",
+      "name": "ICP Threshold Check",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "channel": "={{ $env.SLACK_CHANNEL_ID }}",
+        "text": ":fire: *New high-intent lead*\n\n*Name:* {{ $('HubSpot Trigger').item.json.properties.firstname }} {{ $('HubSpot Trigger').item.json.properties.lastname }}\n*Company:* {{ $('HubSpot Trigger').item.json.properties.company }}\n*Email:* {{ $json.email }}\n*ICP Score:* {{ $json.icp_score }}/100\n*Industry:* {{ $json.industry }}\n*Headcount:* {{ $json.headcount }}\n*Funding:* {{ $json.funding_stage }}\n\n<https://app.hubspot.com/contacts/{{ $env.HUBSPOT_PORTAL_ID }}/contact/{{ $json.contact_id }}|View in HubSpot>",
+        "otherOptions": {}
+      },
+      "id": "f6a7b8c9-d0e1-2345-fabc-456789012345",
+      "name": "Slack Alert to Rep",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "resource": "engagement",
+        "operation": "create",
+        "type": "TASK",
+        "metadata": {
+          "body": "High ICP score lead ({{ $json.icp_score }}/100) — enriched via Clay. Follow up within 24 hours.",
+          "subject": "Follow up: {{ $('HubSpot Trigger').item.json.properties.company }}",
+          "status": "NOT_STARTED",
+          "forObjectType": "CONTACT",
+          "forObjectId": "={{ $json.contact_id }}"
+        }
+      },
+      "id": "a7b8c9d0-e1f2-3456-abcd-567890123456",
+      "name": "Create HubSpot Task",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [1340, 360]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "update",
+        "contactId": "={{ $json.contact_id }}",
+        "additionalFields": {
+          "lifecyclestage": "lead"
+        }
+      },
+      "id": "b8c9d0e1-f2a3-4567-bcde-678901234567",
+      "name": "Set Lifecycle: Nurture",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [1340, 520]
+    }
+  ],
+  "connections": {
+    "HubSpot Trigger": {
+      "main": [
+        [{ "node": "Clay Enrich Contact", "type": "main", "index": 0 }]
+      ]
+    },
+    "Clay Enrich Contact": {
+      "main": [
+        [{ "node": "Calculate ICP Score", "type": "main", "index": 0 }]
+      ]
+    },
+    "Calculate ICP Score": {
+      "main": [
+        [{ "node": "Update HubSpot Contact", "type": "main", "index": 0 }]
+      ]
+    },
+    "Update HubSpot Contact": {
+      "main": [
+        [{ "node": "ICP Threshold Check", "type": "main", "index": 0 }]
+      ]
+    },
+    "ICP Threshold Check": {
+      "main": [
+        [
+          { "node": "Slack Alert to Rep", "type": "main", "index": 0 },
+          { "node": "Create HubSpot Task", "type": "main", "index": 0 }
+        ],
+        [{ "node": "Set Lifecycle: Nurture", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": ["gtm", "enrichment", "hubspot", "clay"]
+}

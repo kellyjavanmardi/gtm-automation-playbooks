@@ -1,0 +1,133 @@
+{
+  "name": "Lead Routing by Segment and Territory",
+  "nodes": [
+    {
+      "parameters": {
+        "eventsUi": {
+          "eventValues": [
+            {
+              "name": "contact.propertyChange",
+              "propertyName": "icp_score"
+            }
+          ]
+        },
+        "additionalFields": {}
+      },
+      "id": "a1b2c3d4-1111-2222-3333-444455556666",
+      "name": "HubSpot Trigger: ICP Score Set",
+      "type": "n8n-nodes-base.hubspotTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "hubspot-icp-score-set"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.properties.icp_score }}",
+              "operation": "largerEqual",
+              "value2": 70
+            }
+          ]
+        }
+      },
+      "id": "b2c3d4e5-2222-3333-4444-555566667777",
+      "name": "ICP Score ≥ 70?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const headcount = parseInt($input.item.json.properties.enriched_headcount) || 0;\nconst country = $input.item.json.properties.enriched_hq_country || 'US';\n\n// Segment assignment\nlet segment;\nif (headcount >= 500) segment = 'enterprise';\nelse if (headcount >= 50) segment = 'midmarket';\nelse segment = 'smb';\n\n// Rep map — replace with your team's HubSpot user IDs\nconst repMap = {\n  enterprise: {\n    'US': 'hubspot_user_id_ae_ent_us',\n    'GB': 'hubspot_user_id_ae_ent_emea',\n    'DE': 'hubspot_user_id_ae_ent_emea',\n    'AU': 'hubspot_user_id_ae_ent_apac',\n    'default': 'hubspot_user_id_ae_ent_us'\n  },\n  midmarket: {\n    'US': 'hubspot_user_id_ae_mm_us',\n    'GB': 'hubspot_user_id_ae_mm_emea',\n    'default': 'hubspot_user_id_ae_mm_us'\n  },\n  smb: {\n    'default': 'hubspot_user_id_sdr_queue'\n  }\n};\n\nconst segmentReps = repMap[segment];\nconst ownerId = segmentReps[country] || segmentReps['default'];\n\nreturn {\n  ...$input.item.json,\n  assigned_segment: segment,\n  assigned_owner_id: ownerId\n};"
+      },
+      "id": "c3d4e5f6-3333-4444-5555-666677778888",
+      "name": "Route by Segment & Territory",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 200]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "update",
+        "contactId": "={{ $json.properties.hs_object_id }}",
+        "additionalFields": {
+          "hubspot_owner_id": "={{ $json.assigned_owner_id }}"
+        }
+      },
+      "id": "d4e5f6a7-4444-5555-6666-777788889999",
+      "name": "Assign HubSpot Owner",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "channel": "={{ $json.assigned_owner_id }}",
+        "text": ":incoming_envelope: *New lead assigned to you*\n\n*{{ $json.properties.firstname }} {{ $json.properties.lastname }}* at *{{ $json.properties.company }}*\n*ICP Score:* {{ $json.properties.icp_score }}/100\n*Segment:* {{ $json.assigned_segment }}\n*Headcount:* {{ $json.properties.enriched_headcount }}\n*Email:* {{ $json.properties.email }}\n\n<https://app.hubspot.com/contacts/{{ $env.HUBSPOT_PORTAL_ID }}/contact/{{ $json.properties.hs_object_id }}|Open in HubSpot>",
+        "otherOptions": {}
+      },
+      "id": "e5f6a7b8-5555-6666-7777-888899990000",
+      "name": "Slack DM to Rep",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "resource": "engagement",
+        "operation": "create",
+        "type": "TASK",
+        "metadata": {
+          "body": "Routed via automated lead routing. Segment: {{ $json.assigned_segment }}. ICP Score: {{ $json.properties.icp_score }}/100. Reach out within 1 business day.",
+          "subject": "Reach out: {{ $json.properties.firstname }} at {{ $json.properties.company }}",
+          "status": "NOT_STARTED",
+          "priority": "HIGH",
+          "forObjectType": "CONTACT",
+          "forObjectId": "={{ $json.properties.hs_object_id }}"
+        }
+      },
+      "id": "f6a7b8c9-6666-7777-8888-999900001111",
+      "name": "Create Priority Task",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [1120, 360]
+    }
+  ],
+  "connections": {
+    "HubSpot Trigger: ICP Score Set": {
+      "main": [
+        [{ "node": "ICP Score ≥ 70?", "type": "main", "index": 0 }]
+      ]
+    },
+    "ICP Score ≥ 70?": {
+      "main": [
+        [{ "node": "Route by Segment & Territory", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Route by Segment & Territory": {
+      "main": [
+        [{ "node": "Assign HubSpot Owner", "type": "main", "index": 0 }]
+      ]
+    },
+    "Assign HubSpot Owner": {
+      "main": [
+        [
+          { "node": "Slack DM to Rep", "type": "main", "index": 0 },
+          { "node": "Create Priority Task", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": ["gtm", "routing", "hubspot", "slack"]
+}
